@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src fuasset: data: 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>浮笺</title>
+<link rel="stylesheet" href="note.css">
+<script defer src="app.js"></script>
+</head>
+<body>
+<div id="sheet">
+<div id="paper"></div>
+<main>
+  <header>
+    <div id="left"></div>
+    <div class="drag" title="拖动窗口，靠近屏幕左右边缘吸附"><i></i></div>
+    <div id="right"></div>
+  </header>
+  <div id="scroll">
+    <div id="info">
+      <svg class="plane" viewBox="0 0 164 92" aria-hidden="true">
+        <path d="M2 68C31 47 71 82 86 61C99 43 73 34 70 54C65 89 120 84 125 53" fill="none" stroke="#b18744" stroke-width="1.65" stroke-linecap="round" stroke-dasharray="4 5.4"/>
+        <g stroke="#825624" stroke-width="1.7" stroke-linejoin="round">
+          <path d="M91 24L154 9L130 56L117 40L105 47L106 32Z" fill="#ffcb45"/>
+          <path d="M91 24L154 9L106 33Z" fill="#ffe28a"/>
+          <path d="M106 33L154 9L113 36L105 47Z" fill="#fff1bd"/>
+          <path d="M105 47L113 36L118 41Z" fill="#f0a627"/>
+          <path d="M113 36L154 9L130 56Z" fill="#ffcf54"/>
+        </g>
+        <path d="M117 36L146 15L126 33Z" fill="#ffe493"/>
+        <path d="M47 31Q52 31 53 24Q54 31 59 31Q54 31 53 38Q52 31 47 31M140 65Q144 65 145 60Q146 65 150 65Q146 65 145 70Q144 65 140 65" stroke="#e7a529" stroke-width="1.5" fill="#ffcb45" stroke-linejoin="round"/>
+        <path d="M73 15L80 17M85 6L89 12" fill="none" stroke="#edaf37" stroke-width="2.5" stroke-linecap="round"/>
+        <circle cx="28" cy="44" r="2" fill="#eab445"/>
+      </svg>
+      <textarea id="title" rows="1" aria-label="便签标题" placeholder="无标题" spellcheck="false" maxlength="200"></textarea>
+      <div id="meta"><span id="calendar"></span><span id="date"></span><span class="dot"></span><span id="progress"></span></div>
+    </div>
+    <div id="editor"></div>
+  </div>
+  <div id="saveError" hidden></div>
+  <footer id="tools"></footer>
+</main>
+</div>
+<canvas id="handle" width="1" height="1" aria-hidden="true"></canvas>
+<div id="layer" hidden><section id="menu" role="dialog"></section></div>
+<div id="toast" role="status"></div>
+<div id="edges" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+</body>
+</html>

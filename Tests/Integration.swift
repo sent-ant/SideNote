@@ -37,6 +37,268 @@ final class IntegrationTest {
         let bitmap = NSBitmapImageRep(data:image.tiffRepresentation!)!
         try bitmap.representation(using:.png, properties:[:])!.write(to:output.appendingPathComponent(name+".png"))
     }
+    func taskEditing() async throws {
+        try await js("""
+        const set = text => e.commands.setContent(text, {contentType:'markdown'})
+        const caret = (text, offset=text.length) => {
+          let pos
+          e.state.doc.descendants((n,p)=>{ if(n.isText && n.text===text) pos=p+offset })
+          assert(pos!=null, '定位待办 '+text+' '+e.getHTML())
+          e.commands.setTextSelection(pos)
+        }
+        const dom=e.view.dom
+        const enter = (shiftKey=false) => dom.dispatchEvent(new KeyboardEvent('keydown',
+          {key:'Enter',code:'Enter',bubbles:true,cancelable:true,shiftKey}))
+        const paragraph = (isComposing=false) => dom.dispatchEvent(new InputEvent('beforeinput',
+          {inputType:'insertParagraph',bubbles:true,cancelable:true,isComposing}))
+        const boxes=()=>dom.querySelectorAll('input[type=checkbox]').length
+        const depth=()=>e.state.selection.$from.depth
+        set('- [x] 取快递')
+        caret('取快递')
+        assert(!enter() && boxes()===2 && $('#progress').textContent==='1 / 2','已完成项后新增未勾选项')
+        assert(!enter() && !e.isActive('taskItem') && boxes()===1,'空行回车退出待办')
+        assert(paragraph(),'普通段落交给原生编辑器')
+        set('- [ ] 计划\\n  - [x] 整理照片\\n  - [ ] 备份')
+        caret('整理照片',2)
+        assert(!enter() && boxes()===4 && depth()===5,'二级待办中间回车保持层级')
+        assert(e.state.selection.$from.parent.textContent==='照片','拆分后文字保留')
+        caret('备份')
+        assert(!enter(true) && boxes()===4 && dom.querySelector('p br:not(.ProseMirror-trailingBreak)'),'Shift 回车留在同一项')
+        set('- [ ] 计划\\n  - [x] 整理照片')
+        caret('整理照片')
+        dom.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}))
+        assert(paragraph(true) && boxes()===2,'输入法组词期间不追加复选框')
+        dom.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:'照片'}))
+        assert(boxes()===2,'确认候选词不换行')
+        // WebKit can send insertParagraph without a handled keydown right after IME input.
+        if (enter()) paragraph()
+        assert(boxes()===3 && depth()===5 && $('#progress').textContent==='主任务 0 / 1' &&
+          $('[data-subtasks]').dataset.subtasks==='1 / 2','中文选字后立即回车追加二级待办 '+e.getHTML())
+        assert(!paragraph() && boxes()===3 && depth()===3,'空子项回车回到上一级')
+        e.commands.insertContent('明天')
+        assert(!paragraph() && boxes()===4 && depth()===3,'原生段落输入也追加同级待办')
+        caret('计划')
+        assert(!paragraph() && boxes()===5 && depth()===3,'父项末尾回车新增同级待办')
+        assert(e.state.doc.firstChild.firstChild.lastChild.type.name==='taskList','原有子项跟随原父项')
+        """)
+        print("PASS 待办回车、嵌套层级、完成状态、中文输入法和软换行")
+    }
+    func taskCounts() async throws {
+        try await js("""
+        const set=text=>e.commands.setContent(text,{contentType:'markdown'})
+        const counts=(main,...sub)=>{
+          const shown=Array.from(document.querySelectorAll('.tiptap [data-subtasks]'),el=>el.dataset.subtasks)
+          assert($('#progress').textContent===main && JSON.stringify(shown)===JSON.stringify(sub),
+                 '分级统计 '+$('#progress').textContent+' / '+JSON.stringify(shown)+' '+e.getHTML())
+        }
+        const click=index=>document.querySelectorAll('.tiptap input[type=checkbox]')[index].click()
+        set('- [ ] 行前准备\\n  - [x] 确认天气\\n  - [x] 订车票\\n  - [x] 预订住宿\\n  - [ ] 收拾行李\\n- [ ] 拍摄计划\\n  - [ ] 选机位\\n  - [ ] 查日落时间\\n  - [ ] 规划路线')
+        counts('主任务 0 / 2','3 / 4','0 / 3')
+        assert(!e.getMarkdown().includes('3 / 4') && !JSON.stringify(t.note.doc).includes('subtasks'),'统计不写入正文和 Markdown')
+        click(4)
+        counts('主任务 0 / 2','4 / 4','0 / 3')
+        click(0)
+        counts('主任务 1 / 2','4 / 4','0 / 3')
+        assert($('#progress i').style.getPropertyValue('--portion')==='50%','主任务进度环')
+        click(6)
+        counts('主任务 1 / 2','4 / 4','1 / 3')
+        click(6); click(0); click(4)
+        counts('主任务 0 / 2','3 / 4','0 / 3')
+        $('#title').value='周末出行'
+        $('#title').dispatchEvent(new Event('input'))
+        t.run('theme:wheat')
+        const opacity=$('[data-range=opacity]')
+        opacity.value=100
+        opacity.dispatchEvent(new Event('input'))
+        t.run('dismiss')
+        $('#scroll').scrollTop=0
+        """)
+        app.hover(true)
+        try await checkToolbars(true)
+        try await snapshot("TaskProgress")
+        try await js("""
+        t.layout=()=>['#title','#scroll','.tiptap','.tiptap li:last-child'].map(s=>{
+          const {x,y,width,height}=$(s).getBoundingClientRect()
+          return [x,y,width,height,$(s).scrollTop]
+        })
+        t.beforeHover=JSON.stringify(t.layout())
+        """)
+        app.page.hoverChanged?(false)
+        try await checkToolbars(false)
+        try await snapshot("TaskReading")
+        try await js("""
+        assert(JSON.stringify(t.layout())===t.beforeHover,'隐藏工具栏时正文保持原位')
+        const items=Array.from(document.querySelectorAll('.tiptap li[data-checked]'))
+        const text=i=>getComputedStyle(items[i].querySelector('p'))
+        const weight=i=>Number(text(i).fontWeight)
+        const box=i=>items[i].querySelector('input')
+        assert(weight(0)>weight(4) && parseFloat(text(0).fontSize)>parseFloat(text(4).fontSize) &&
+               text(0).color!==text(4).color,'主任务突出，子任务字号、字重与颜色降一级')
+        assert(+text(1).opacity<+text(4).opacity && text(1).textDecorationLine==='line-through','已完成子任务淡化、划线')
+        const childColor=text(4).color
+        box(0).click()
+        assert(+text(0).opacity<1 && weight(0)===weight(4) && text(0).textDecorationLine==='line-through','完成主任务后取消强调')
+        assert(text(4).color===childColor && +text(4).opacity===1 && text(4).textDecorationLine==='none' &&
+               +getComputedStyle(items[0]).opacity===1,'完成父项不影响未完成子项')
+        box(0).click()
+        assert(weight(0)>weight(4) && +text(0).opacity===1,'取消勾选后恢复主任务样式')
+        """)
+        app.page.hoverChanged?(true)
+        try await checkToolbars(true)
+        try await js("""
+        assert(JSON.stringify(t.layout())===t.beforeHover,'显示工具栏时正文保持原位')
+        assert(!e.getMarkdown().includes('**'),'主任务加粗不改变 Markdown 格式')
+        t.run('theme:ink')
+        const size=$('[data-range=size]')
+        for(const pixels of [12,24,16]){
+          size.value=pixels
+          size.dispatchEvent(new Event('input'))
+          const child=$('li li p'), main=$('li p')
+          assert(parseFloat(getComputedStyle(child).fontSize)>=12 &&
+                 parseFloat(getComputedStyle(main).fontSize)>parseFloat(getComputedStyle(child).fontSize),
+                 '缩放后主次清晰且子任务字号不小于 12')
+        }
+        t.run('dismiss')
+        $('#scroll').scrollTop=0
+        """)
+        try await snapshot("TaskDark")
+        print("PASS 工具栏显隐、点按和正文位置，主次任务、完成状态与字号缩放")
+        try await js("""
+        t.run('theme:sky')
+        t.run('transparent')
+        t.run('dismiss')
+        const set=text=>e.commands.setContent(text,{contentType:'markdown'})
+        const top=()=>$('#progress').textContent
+        const sub=()=>Array.from(document.querySelectorAll('.tiptap [data-subtasks]'),el=>el.dataset.subtasks).join(',')
+        set('- [ ] 任务\\n  - [ ] 子项\\n    - [x] 第三级\\n    - [ ] 另一项\\n  - [x] 第二项\\n\\n正文\\n\\n- [x] 第二组')
+        assert(top()==='主任务 1 / 2' && sub()==='1 / 2,1 / 2','三级任务和多组清单 '+e.getHTML())
+        const font=s=>getComputedStyle($(s)).fontSize
+        assert(font('li li p')===font('li li li p'),'孙任务不逐级缩小')
+        document.querySelectorAll('.tiptap input')[3].click()
+        assert(top()==='主任务 1 / 2' && sub()==='1 / 2,2 / 2','孙项只更新直接父项')
+        set('- [ ] 收纳\\n- [x] 充电器')
+        let pos
+        e.state.doc.descendants((n,p)=>{if(n.text==='充电器') pos=p})
+        e.commands.setTextSelection(pos)
+        assert(e.commands.sinkListItem('taskItem') && top()==='主任务 0 / 1' && sub()==='1 / 1','缩进立即重新分组')
+        assert(parseFloat(font('li li p'))<parseFloat(font('li p')),'缩进后应用子任务样式')
+        assert(e.commands.liftListItem('taskItem') && top()==='1 / 2' && sub()==='','提升后清除子项标记')
+        assert(font('li+li p')===font('li p'),'提升后恢复主任务字号')
+        e.commands.clearContent()
+        assert(top()==='' && sub()==='' && !$('#progress').title,'清空后无残留统计')
+        """)
+        print("PASS 只统计各级直属任务，支持多组、三级、缩进及恢复单级")
+    }
+    func checkToolbars(_ visible: Bool) async throws {
+        try await wait(235)
+        try await js("""
+        for (const id of ['#pin','#bold']) {
+          const button=$(id), bar=button.closest('header,footer')
+          const {x,y,width,height}=button.getBoundingClientRect()
+          const hit=button.contains(document.elementFromPoint(x+width/2,y+height/2))
+          assert(+getComputedStyle(bar).opacity===Number(\(visible)) && hit===\(visible),
+                 id+' 工具栏显示与点击状态应为 \(visible)')
+        }
+        """)
+    }
+    func headerLayout() async throws {
+        try await js("""
+        const rect=s=>$(s).getBoundingClientRect()
+        const drag=rect('.drag'), pin=rect('#left #pin'), dock=rect('#right #dock')
+        assert(pin.left>=rect('#new').right && pin.right<=drag.left && dock.left>=drag.right,'置顶与吸附按钮分居拖动条两侧')
+        assert(drag.left===\(PaperWindow.headerInset) && innerWidth-drag.right===drag.left && drag.width>=30,'拖动条居中并与原生命中区域一致')
+        assert(rect('header').width===innerWidth && $('header').scrollWidth<=innerWidth,'顶栏没有溢出')
+        """)
+    }
+    func scrollbars() async throws {
+        try await js("""
+        const checkScroll = selector => {
+          const el=$(selector), css=getComputedStyle(el)
+          const border=parseFloat(css.borderLeftWidth)+parseFloat(css.borderRightWidth)
+          assert(el.scrollHeight>el.clientHeight && css.overflowY==='auto',selector+' 内容可滚动')
+          assert(css.scrollbarWidth==='none' || getComputedStyle(el,'::-webkit-scrollbar').display==='none',
+                 selector+' 隐藏滚动条，当前为 '+css.scrollbarWidth)
+          assert(el.offsetWidth-el.clientWidth<=border+1,selector+' 右侧不预留滑轨')
+          el.scrollTop=el.scrollHeight
+          assert(el.scrollTop>0 && Math.abs(el.scrollTop+el.clientHeight-el.scrollHeight)<=1,selector+' 可滚到底部')
+          el.scrollTop=0
+          assert(el.scrollTop===0,selector+' 可滚回顶部')
+        }
+        e.commands.setContent('<p>第一段</p>'.repeat(30)+'<p>最后一段</p>')
+        checkScroll('#scroll')
+        $('#scroll').scrollTop=120
+        window.fromMac('hover',{inside:false})
+        assert($('#scroll').scrollTop===120,'长便签移出鼠标保持阅读位置')
+        window.fromMac('hover',{inside:true})
+        assert($('#scroll').scrollTop===120,'长便签移入鼠标保持阅读位置')
+        window.fromMac('hover',{inside:false})
+        checkScroll('#scroll')
+        window.fromMac('hover',{inside:true})
+        hit('#notes')
+        checkScroll('#results')
+        t.run('info')
+        checkScroll('#menu')
+        t.run('dismiss')
+        """)
+        print("PASS 长便签、便签列表与菜单隐藏滑轨，仍可上下滚动")
+    }
+    func typography() async throws {
+        try await js("""
+        e.commands.setContent('# 周末计划\\n\\n## 出门前\\n\\n- [ ] 整理背包\\n  - [x] 带上相机和镜头\\n  - [ ] 充电宝、雨伞和一件挡风的外套\\n- [ ] 确认路线\\n  - [ ] 在地图上保存沿途的休息点', {contentType:'markdown'})
+        const rect = el=>el.getBoundingClientRect()
+        const gap = (a,b)=>rect(b).top-rect(a).bottom
+        const body=$('.tiptap'), parent=body.querySelector('li')
+        const first=parent.querySelector('li'), next=first.nextElementSibling
+        const size=parseFloat(getComputedStyle(body).fontSize)
+        assert(gap($('h1'),$('h2'))>=size,'一二级标题之间留白')
+        assert(gap(parent.querySelector('p'),first)>=.55*size,'父子待办间距')
+        assert(rect(first).left-rect(parent).left>=1.8*size,'二级待办缩进')
+        assert(gap(parent,parent.nextElementSibling)>gap(first,next),'组间距大于同级间距')
+        assert(Math.abs(rect(first.querySelector('label')).height-rect(first.querySelector('p')).height)<1,'复选框与首行对齐')
+        $('#scroll').scrollTop=0
+        """)
+        try await snapshot("Hierarchy")
+        print("PASS 一二级标题、嵌套待办的缩进与留白")
+    }
+    func quickTrash() async throws {
+        try await js("""
+        hit('#notes')
+        const query=$('#query')
+        query.value='副本'
+        query.dispatchEvent(new Event('input'))
+        const other=$('#results [data-remove]').dataset.remove
+        const current=t.note
+        assert(other!==current.id,'选择未打开的便签')
+        $('#results .quick-trash svg').dispatchEvent(new MouseEvent('click',{bubbles:true}))
+        assert(t.note===current && t.editor===e && !e.isDestroyed,'删除其他便签不重载编辑器')
+        assert(!$('#layer').hidden && $('#query')===query && query.value==='副本' && !$('#results .item'),'保留搜索和列表')
+        assert($('[data-cmd=bin] kbd').textContent==='1' && $('#menu h4').textContent.endsWith('2'),'更新便签和废纸篓数量')
+        hit('[data-cmd=bin]')
+        assert(!$('#results .quick-trash'),'废纸篓只提供恢复')
+        hit('#results .item')
+        assert(t.note.id===other && !t.note.removed,'通过废纸篓恢复')
+        hit('#notes')
+        hit('#results .on .quick-trash')
+        assert(t.note.id!==other && !t.note.removed && t.state.current===t.note.id,'删除当前便签后切换')
+        assert(!$('#layer').hidden && $('#results .on .item').dataset.cmd==='load:'+t.note.id,'当前项高亮保持')
+        hit('[data-cmd=bin]'); hit('#results .item')
+        t.run('load:'+current.id)
+        """)
+        print("PASS 从搜索结果删除其他便签和当前便签，保留编辑器、搜索词及恢复入口")
+    }
+    func lastNote() async throws {
+        try await js("""
+        if (!$('#layer').hidden) t.run('dismiss')
+        hit('#notes')
+        assert($('#menu').scrollWidth<=$('#menu').clientWidth,'窄窗便签列表不横向溢出')
+        for(let i=0;i<4;i++) hit('#results .quick-trash')
+        assert(t.state.notes.filter(n=>!n.removed).length===1 && !t.note.removed && t.editor.isEmpty,'删除最后一张后保留空白便签')
+        assert(t.state.current===t.note.id && $('[data-cmd=bin] kbd').textContent==='4','当前便签有效且可找回四张')
+        """)
+        try await wait()
+        let saved = try app.library.read()
+        try check((saved?["notes"] as? [Payload])?.filter { $0["removed"] != nil }.count == 4, "删除最后一张后资料库仍可重新载入")
+    }
     func captureFlight() async throws {
         let url = output.appendingPathComponent("纸飞机预览.gif")
         let gif = CGImageDestinationCreateWithURL(url as CFURL, "com.compuserve.gif" as CFString, 30, nil)!
@@ -74,6 +336,7 @@ final class IntegrationTest {
         w.setFrameOrigin(NSPoint(x:nearRight ? bounds.minX+20 : bounds.maxX-436, y:bounds.maxY-580))
         try await wait()
         app.hover(true)
+        try await headerLayout()
         try await snapshot("Preview")
         if ProcessInfo.processInfo.environment["FLIGHT_FRAMES"] != nil { try await captureFlight() }
         let initial = try app.library.read()
@@ -100,6 +363,18 @@ final class IntegrationTest {
         try await wait(30)
         try await js("""
         assert(getComputedStyle($('#paper')).opacity==='1','悬停时显现')
+        hit('#more')
+        assert(!$('#layer').hidden,'打开更多')
+        window.fromMac('hover',{inside:false})
+        assert($('#layer').hidden && !$('#menu').childElementCount && getComputedStyle($('#paper')).opacity==='0','移出即关闭更多并恢复透明度')
+        window.fromMac('hover',{inside:true})
+        assert($('#layer').hidden,'返回时不残留菜单')
+        hit('#link')
+        $('#href').value='https://example.com/draft'
+        window.fromMac('hover',{inside:false})
+        assert($('#href').value.endsWith('draft') && getComputedStyle($('#paper')).opacity==='1','移出时保留输入中的链接及背景')
+        t.run('dismiss')
+        window.fromMac('hover',{inside:true})
         hit('#new')
         $('#title').value='待办测试'
         $('#title').dispatchEvent(new Event('input'))
@@ -129,6 +404,9 @@ final class IntegrationTest {
         """)
         try await wait()
         try check((try app.library.read()?["notes"] as? [Payload])?.count == 3, "编辑、颜色、链接、待办、回收及恢复")
+        try await quickTrash()
+        try await js("t.editor.commands.focus('end')")
+        try await wait()
         let src = output.appendingPathComponent("Preview.png")
         let temp = app.library.root.appendingPathComponent("测试 文件.txt")
         try "你好".write(to:temp,atomically:true,encoding:.utf8)
@@ -169,6 +447,12 @@ final class IntegrationTest {
         }
         """)
         print("PASS Markdown 输入规则、中文文字与快捷标记")
+        try await taskEditing()
+        try await taskCounts()
+        try await typography()
+        try await js("hit('#notes')")
+        try await snapshot("NoteList")
+        try await js("t.run('dismiss')")
         try await js("""
         e.commands.clearContent()
         e.commands.focus()
@@ -201,7 +485,7 @@ final class IntegrationTest {
         // Send the same window events as a header drag and let the real
         // run-loop timer decide when to collapse. Do not call collapse/expand.
         w.setFrameOrigin(NSPoint(x:area.midX-w.frame.width/2, y:w.frame.minY))
-        var pointer = NSPoint(x:w.frame.minX+160, y:w.frame.maxY-26)
+        var pointer = NSPoint(x:w.frame.midX, y:w.frame.maxY-26)
         w.pointerLocation = { pointer }
         func dragEvent(_ type: NSEvent.EventType) {
             let event = NSEvent.mouseEvent(with:type, location:w.convertPoint(fromScreen:pointer),
@@ -245,7 +529,7 @@ final class IntegrationTest {
         """)
         try check(app.autoHide && app.fold, "默认自动收起和折纸动画")
         dragEvent(.leftMouseDown)
-        pointer.x = area.maxX - w.frame.width - 21 + 160
+        pointer.x = area.maxX - w.frame.width/2 - 21
         dragEvent(.leftMouseDragged)
         let dropTime = ProcessInfo.processInfo.systemUptime
         dragEvent(.leftMouseUp)
@@ -268,15 +552,13 @@ final class IntegrationTest {
         try await wait()
         let parked = try await app.page.takeSnapshot(configuration:config)
         try NSBitmapImageRep(data:parked.tiffRepresentation!)!.representation(using:.png,properties:[:])!.write(to:output.appendingPathComponent("Edge.png"))
-        pointer = NSPoint(x:w.frame.midX,y:w.frame.midY)
-        try await wait(220)
-        try check(w.compact && !w.moving,"只经过小飞机不触发")
         func checkParked(_ location: NSPoint, _ label: String) async throws {
             pointer = location
             try await wait(180)
             try check(w.compact && !w.moving, label)
         }
         let rightTag = w.frame
+        try await checkParked(NSPoint(x:rightTag.minX+4,y:rightTag.maxY-3), "右侧飞机的透明角落不触发")
         try await checkParked(NSPoint(x:display.maxX-1,y:area.minY+18), "屏幕右下方不触发")
         try await checkParked(NSPoint(x:display.maxX-1,y:rightTag.maxY+1), "右侧飞机上方不触发")
         try await checkParked(NSPoint(x:display.maxX-1,y:rightTag.minY-1), "右侧飞机下方不触发")
@@ -285,6 +567,11 @@ final class IntegrationTest {
         for other in NSScreen.screens where other.frame != display {
             try await checkParked(NSPoint(x:other.frame.maxX-1,y:other.frame.midY), "另一块显示器边缘不触发")
         }
+        pointer = NSPoint(x:rightTag.midX-12,y:rightTag.midY+4)
+        try await waitForCompact(false)
+        try check(w.frame==full, "悬停在右侧机翼直接展开，无需点击或碰屏幕边缘")
+        pointer.x = area.midX
+        try await waitForCompact(true)
         pointer = NSPoint(x:display.maxX-1,y:rightTag.maxY-2)
         try await wait(190)
         try check(app.targetHidden == false && w.frame == full, "右侧飞机旁的屏幕边缘触发展开")
@@ -307,6 +594,11 @@ final class IntegrationTest {
         pointer.x = area.midX
         try await wait(810)
         try check(!app.autoHide && !w.compact && !app.defaults.bool(forKey:"autoHide"),"关闭自动收起后不收起")
+        app.page.hoverChanged?(false)
+        try await checkToolbars(false)
+        app.page.hoverChanged?(true)
+        try await checkToolbars(true)
+        print("PASS 贴边常驻时工具栏随指针进出，纸面保持不透明")
         try await js("""
         for(const inside of [true,false]){
           window.fromMac('hover',{inside})
@@ -331,6 +623,12 @@ final class IntegrationTest {
         try check(w.edge == .left && w.frame.minX == area.minX && slide < 0.49,"左侧快速侧滑入位")
         try await checkParked(NSPoint(x:display.minX+1,y:w.frame.maxY+1), "左侧飞机上方不触发")
         try await checkParked(NSPoint(x:display.minX+1,y:w.frame.minY-1), "左侧飞机下方不触发")
+        try await checkParked(NSPoint(x:w.frame.maxX-4,y:w.frame.maxY-3), "左侧飞机的透明角落不触发")
+        pointer = NSPoint(x:w.frame.midX+12,y:w.frame.midY+4)
+        try await waitForCompact(false)
+        try check(w.frame.width == full.width,"悬停在镜像后的左侧机翼也能直接展开")
+        pointer.x = area.midX
+        try await waitForCompact(true)
         pointer = NSPoint(x:display.minX+1,y:w.frame.minY+1)
         try await waitForCompact(false)
         try check(w.frame.width == full.width,"左侧飞机旁边触发展开")
@@ -367,14 +665,29 @@ final class IntegrationTest {
         assert(Math.abs(Number(getComputedStyle($('#paper')).opacity)-0.45)<0.001,'恢复鼠标移入时的不透明度')
         """)
         print("PASS 拖回自由悬浮保留静置 0% 和鼠标移入 45%")
+        let pinX=try await js("const r=$('#pin').getBoundingClientRect();return r.left+r.width/2") as! Double
+        pointer=NSPoint(x:w.frame.minX+pinX,y:w.frame.maxY-29)
+        dragEvent(.leftMouseDown)
+        try check(!w.dragging,"左侧图钉不会触发窗口拖动")
+        dragEvent(.leftMouseUp)
+        try await wait()
+        try check(w.level == .normal,"点击左侧图钉取消置顶")
+        try await js("hit('#left #pin')")
+        try await wait()
+        try check(w.level == .floating,"点击左侧图钉开启置顶")
         w.pointerLocation = { NSEvent.mouseLocation }
-        app.togglePin()
-        try check(w.level == .normal,"取消置顶")
-        app.togglePin()
-        try check(w.level == .floating,"开启置顶")
         let rect=PaperWindow.bounded(NSRect(x:-501,y:-400,width:300,height:101),by:area,edge:.free)
         try check(area.contains(rect) && rect.width == 348 && rect.height == 330, "屏幕范围与最小尺寸")
         w.setFrame(rect,display:true)
+        try await wait()
+        try await headerLayout()
+        print("PASS 默认与最小窗口下图钉在左、拖动条居中")
+        try await scrollbars()
+        try await js("""
+        e.commands.setContent('- [ ] 周末计划和旅行前需要准备的物品\\n  - [x] 确认天气\\n  - [ ] 票务\\n- [ ] 行程安排',{contentType:'markdown'})
+        $('#scroll').scrollTop=0
+        """)
+        try await snapshot("SmallTasks")
         try await js("t.run('load:'+t.state.notes.at(-1).id);t.run('theme')")
         try await snapshot("Small")
         try await js("""
@@ -386,6 +699,7 @@ final class IntegrationTest {
         try check((flushed as? Payload)?["current"] as? String != nil, "退出前最后一次保存")
         let reopened = try Library(at:app.library.root)
         try check((try reopened.read()?["notes"] as? [Payload])?.count == 4,"重新读取本地便签")
+        try await lastNote()
         try FileManager.default.removeItem(at:app.library.root)
         print("ALL PASS")
         exit(0)

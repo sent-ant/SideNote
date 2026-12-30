@@ -25,6 +25,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     private var pointerTimer: Timer?
     private var hovering = false
     private var edgeArmed = true
+    private var planeHitArea: CGPath?
     private var canReverse = false
     private var holdUntil: TimeInterval = 0
     private var motionID = 0
@@ -149,6 +150,15 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
                 data["testing"] = testing
                 send("init",data)
             case "started":
+                if let plane = request["plane"] as? Payload,
+                   let points = plane["points"] as? [[Double]], points.count >= 3,
+                   points.allSatisfy({ $0.count == 2 }), let stroke = plane["stroke"] as? Double {
+                    let path = CGMutablePath()
+                    path.addLines(between: points.map { CGPoint(x: $0[0], y: $0[1]) })
+                    path.closeSubpath()
+                    let rim = path.copy(strokingWithWidth: stroke, lineCap: .round, lineJoin: .round, miterLimit: 1)
+                    planeHitArea = path.union(rim)
+                }
                 #if INTEGRATION
                 window.orderBack(nil)
                 test?.start()
@@ -250,7 +260,9 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     }
 
     func hover(_ inside: Bool) {
-        guard window.edge == .free, !window.compact, !window.moving else { return }
+        // Expanded notes track toolbar visibility on either edge. Only the
+        // free-floating sheet uses hover to change its background opacity.
+        guard !window.compact, !window.moving else { return }
         if hovering != inside {
             hovering = inside
             send("hover", ["inside": inside])
@@ -272,7 +284,12 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         let p = window.pointerLocation()
         let gap = window.edge == .right ? display.maxX - p.x : p.x - display.minX
         let onEdge = display.contains(p) && gap >= 0 && gap <= 3
-        return (onEdge, onEdge && p.y >= tag.minY && p.y < tag.maxY)
+        // Canvas y points down. The left-hand plane mirrors the right-hand one.
+        let local = CGPoint(x: window.edge == .right ? p.x - tag.midX : tag.midX - p.x,
+                            y: tag.midY - p.y)
+        let onPlane = tag.contains(p) && planeHitArea?.contains(local) == true
+        let besidePlane = onEdge && p.y >= tag.minY && p.y < tag.maxY
+        return (onEdge, onPlane || besidePlane)
     }
 
     func updateAutoHide() {

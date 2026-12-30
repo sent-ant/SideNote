@@ -9,6 +9,7 @@ final class PaperWindow: NSWindow {
     var edge = Edge.free
     var pointerLocation: () -> NSPoint = { NSEvent.mouseLocation }
     static let snapDistance: CGFloat = 36
+    static let headerInset: CGFloat = 158  // 12 pt padding and 146 pt of controls on each side
     var onMoveFinished: ((Bool) -> Void)?
     var onPlaneClick: (() -> Void)?
     var moving = false
@@ -44,7 +45,7 @@ final class PaperWindow: NSWindow {
         if p.y < 5 { sides.insert(.minY) }
         if p.y > frame.height - 5 { sides.insert(.maxY) }
         if p.y < 15 && p.x > frame.width - 15 && edge != .right { sides = [.minY, .maxX] }
-        let header = p.y > frame.height - 51 && p.x >= 126 && p.x < frame.width - 183
+        let header = p.y > frame.height - 53 && p.x >= Self.headerInset && p.x < frame.width - Self.headerInset
         guard header || !sides.isEmpty else { return false }
         initial = (pointerLocation(), frame, sides)
         return true

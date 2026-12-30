@@ -1,6 +1,6 @@
 # 浮笺 · SideNote
 
-一款离线 macOS 桌面便签。把便签拖到屏幕边缘，它会折成一架纸飞机。鼠标移到纸飞机上，便签就会飞回原位。
+一款离线 macOS 桌面便签。
 
 [下载 macOS 版](https://github.com/sent-ant/SideNote/releases/latest) · [从源码构建](#构建与测试) · [MITNC-1.0](LICENSE)
 

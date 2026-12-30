@@ -40,8 +40,9 @@ export const hot = keys => '<kbd>'+keys+'</kbd>'
 export const uid = () => crypto.randomUUID()
 export function setup() {
   const tool = (id,name,child) => button(id,name,child,'ico').replace('<button ','<button id="'+id+'" ')
-  $('#left').innerHTML = tool('notes','所有便签  ⌘F',icon('notes',18)+'便签'+icon('down',13)) + tool('new','新建便签  ⌘N',icon('new',19))
-  $('#right').innerHTML = tool('pin','始终置顶  ⇧⌘P') + tool('dock','侧边吸附') + tool('theme','主题与透明度  ⌘,') +
+  $('#left').innerHTML = tool('notes','所有便签  ⌘F',icon('notes',18)+'便签'+icon('down',13)) +
+    tool('new','新建便签  ⌘N',icon('new',19)) + tool('pin','始终置顶  ⇧⌘P')
+  $('#right').innerHTML = tool('dock','侧边吸附') + tool('theme','主题与透明度  ⌘,') +
     tool('more','更多操作',icon('more',20)) + tool('hide','收起窗口  ⌘W',icon('hide',17))
   $('#calendar').innerHTML = icon('calendar',13)
   const sep = '<div class="sep"></div>'

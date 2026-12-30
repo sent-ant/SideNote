@@ -1,5 +1,5 @@
 import * as flight from './flight.js'
-import {createEditor,starter} from './editor.js'
+import {createEditor,starter,taskProgress} from './editor.js'
 import {$,all,post,icon,themes,setup,row,toggle,action,hot,uid,esc} from './ui.js'
 
 const root = document.documentElement
@@ -39,7 +39,7 @@ function init(data) {
   applyWindow(data)
   if (fresh) save()
   if (data.testing) window.testing = {get editor(){return editor}, get state(){return state}, get note(){return note}, run,load,applyWindow,flight}
-  post('started')
+  post('started',{plane:flight.parkedPlane})
 }
 function fitTitle() {
   if (root.classList.contains('compact')) return
@@ -58,10 +58,17 @@ function applyTheme() {
   root.style.colorScheme = note.theme==='ink'?'dark':'light'
   fitTitle()
 }
+function setHover(inside) {
+  win.hover=inside
+  // Close transient menus together with their toolbar buttons.
+  // Preserve live searches, link drafts and sliders when the pointer leaves.
+  if (!inside && pop && !menu.querySelector('input')) dismiss()
+  root.classList.toggle('inside',inside)
+}
 function applyWindow(data) {
   Object.assign(win,data)
   root.dataset.edge = win.edge
-  root.classList.toggle('inside',win.hover)
+  setHover(win.hover)
   if (!win.moving) flight.settle(win.compact)
   active('pin',win.pinned)
   active('dock',win.edge!=='free')
@@ -73,7 +80,6 @@ function applyWindow(data) {
   if (!win.compact) fitTitle()
 }
 function load(id,initial=null) {
-  dismiss()
   $('#toast').classList.remove('show')
   const next = state.notes.find(n=>n.id===id && !n.removed)
   if (!next) return
@@ -115,12 +121,13 @@ function load(id,initial=null) {
   scroll.scrollTop=0
 }
 function updateProgress() {
-  let total=0,done=0
-  editor.state.doc.descendants(n=>{
-    if (n.type.name==='taskItem') { total++; if (n.attrs.checked) done++ }
-  })
-  $('#progress').innerHTML = total ? '<i style="--portion:'+(100*done/total)+'%"></i>'+done+' / '+total : ''
-  $('#progress').title = '已完成 '+done+' 项，共 '+total+' 项'
+  const {done,total}=taskProgress(editor.state.doc)
+  const progress=$('#progress')
+  const nested=editor.view.dom.querySelector('[data-subtasks]')
+  const label=nested?'主任务':'待办'
+  progress.innerHTML=total ? '<i style="--portion:'+(100*done/total)+'%"></i>'+
+    (nested?'主任务 ':'')+done+' / '+total : ''
+  progress.title=total ? label+'已完成 '+done+' 项，共 '+total+' 项' : ''
 }
 function active(id,on) {
   const b=$('#'+id)
@@ -141,11 +148,18 @@ function create(copy=false) {
   title.focus()
   if (copy) title.select()
 }
-function remove() {
-  note.removed=Date.now()
-  const next=sorted(false)[0]
-  if (!next) create()
-  else { load(next.id); save() }
+function remove(target=note) {
+  target.removed=Date.now()
+  if (target===note) {
+    let next=sorted(false)[0]
+    if (!next) {
+      next=blank(note.theme)
+      state.notes.unshift(next)
+    }
+    load(next.id)
+    if (!pop && !next.title) title.focus()
+  }
+  save()
   toast('已移到废纸篓，可从便签列表恢复')
 }
 function sorted(trash) {
@@ -171,23 +185,44 @@ function dismiss() {
   post('popup')
 }
 function showNotes(trash=false) {
-  openMenu('notes','<div class="flex"><h4>'+(trash?'废纸篓':'所有便签')+'　'+sorted(trash).length+'</h4>'+
+  openMenu('notes','<div class="flex"><h4></h4>'+
     action(trash?'list':'new',trash?'返回':'＋ 新建')+'</div>'+
     '<input type="search" id="query" aria-label="搜索" placeholder="搜索标题和正文"><div id="results"></div>'+
-    (trash?'':'<hr>'+row('bin','废纸篓','trash',hot(sorted(true).length))), 'start wide')
+    (trash?'':'<hr>'+row('bin','废纸篓','trash',hot(''))), 'start wide')
+  const search=$('#query'), results=$('#results')
   function filter() {
-    const query=$('#query').value.toLowerCase().trim()
-    const list = sorted(trash).map(n=>[n,textOf(n.doc)])
+    const query=search.value.toLowerCase().trim()
+    const entries=sorted(trash)
+    $('#menu h4').textContent=(trash?'废纸篓':'所有便签')+'　'+entries.length
+    if (!trash) $('#menu [data-cmd=bin] kbd').textContent=state.notes.length-entries.length
+    const list = entries.map(n=>[n,textOf(n.doc)])
       .filter(([n,text])=>(n.title+' '+text).toLowerCase().includes(query))
-    $('#results').innerHTML = list.map(([n,text])=>
-      '<button data-cmd="'+(trash?'restore:':'load:')+n.id+'" class="item '+(n===note?'on':'')+'">'+
-      '<b>'+(trash?'恢复 · ':'')+esc(n.title||'无标题')+'</b><small>'+esc(text.trim().slice(0,90)||'空白便签')+'</small></button>').join('') ||
+    results.innerHTML = list.map(([n,text])=>{
+      const name=esc(n.title||'无标题'), id=esc(n.id)
+      const removeButton=trash?'':'<button type="button" class="quick-trash" data-remove="'+id+
+        '" title="移到废纸篓" aria-label="将「'+name+'」移到废纸篓">'+icon('trash',15)+'</button>'
+      return '<div class="note-row'+(n===note?' on':'')+'">'+
+        '<button type="button" data-cmd="'+(trash?'restore:':'load:')+id+'" class="item">'+
+        '<b>'+(trash?'恢复 · ':'')+name+'</b><small>'+esc(text.trim().slice(0,90)||'空白便签')+'</small></button>'+
+        removeButton+'</div>'
+    }).join('') ||
       '<p class="muted" style="text-align:center">'+(query?'没有找到便签':'废纸篓是空的')+'</p>'
   }
+  results.onclick=e=>{
+    const button=e.target.closest('[data-remove]')
+    if (!button || trash) return
+    const target=state.notes.find(n=>n.id===button.dataset.remove && !n.removed)
+    if (!target) return
+    const top=results.scrollTop
+    remove(target)
+    filter()
+    results.scrollTop=top
+    search.focus({preventScroll:true})
+  }
   filter()
-  $('#query').oninput=filter
-  $('#query').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing) $('#results button')?.click()}
-  $('#query').focus()
+  search.oninput=filter
+  search.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing) $('#results .item')?.click()}
+  search.focus()
 }
 function showDock() {
   openMenu('dock',[['free','自由悬浮'],['left','吸附到左侧'],['right','吸附到右侧']].map(([id,label])=>
@@ -376,7 +411,7 @@ window.fromMac = (type,data) => {
       } catch { toast('无法识别格式，请用 ⌘ V 粘贴原文') }
       break
     case 'flush':return state
-    case 'hover':win.hover=data.inside;root.classList.toggle('inside',win.hover);break
+    case 'hover':setHover(data.inside);break
     case 'window':applyWindow(data);break
     case 'motion':
       if (data.hide) dismiss()

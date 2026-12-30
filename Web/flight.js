@@ -16,9 +16,17 @@ const {sin,cos,PI} = Math
 const lean = 54*PI/180
 const outline = '#825624'
 const wing = ['#ffe28a','#fff1bd','#f0a627','#ffcf54']
-// Endpoints come from the drawing in the title, rotated to nose up.
-const plane = [[154,9],[91,24],[106,33],[105,47],[113,36],[130,56]].map(([x,y])=>[
-  (x-122)*cos(lean)+(y-32)*sin(lean), -(x-122)*sin(lean)+(y-32)*cos(lean)
+// The native hover target uses the same outline as the final canvas frame,
+// in points relative to the centre of the right-hand handle.
+const parkedSpan=32, rim=2
+const wingStroke=span=>Math.max(1.45,span*.024)
+const profile=[[154,9],[91,24],[106,33],[105,47],[113,36],[130,56]].map(([x,y])=>[x-122,y-32])
+export const parkedPlane={
+  points:profile.map(([x,y])=>[x*parkedSpan/63,y*parkedSpan/63]),
+  stroke:wingStroke(parkedSpan)+rim
+}
+const plane = profile.map(([x,y])=>[
+  x*cos(lean)+y*sin(lean), -x*sin(lean)+y*cos(lean)
 ])
 
 // Rotate p around the crease from a to b, then apply a perspective divide.
@@ -118,7 +126,7 @@ function drawFold(t) {
   const tiltFit = W/(W*Math.abs(cos(angle))+H*Math.abs(sin(angle)))
   const heightFit = H/(H*Math.abs(cos(angle))+W*Math.abs(sin(angle)))
   const scale = Math.min(tiltFit,heightFit,mix(1,Math.min(180,W*.42)/W,ease(0,.49,t)))
-  const span = mix(Math.min(143,W*.34),32,ease(.49,.985,t))
+  const span = mix(Math.min(143,W*.34),parkedSpan,ease(.49,.985,t))
   const center = s=>{
     const f=ease(.48,1,s)
     const takeoff=ease(0,.48,s)
@@ -143,7 +151,7 @@ function drawFold(t) {
     if (i===3) point[1]+=sin(PI*k)*span*.074
     return point
   })
-  const width=mix(.85,Math.max(1.45,span*.024),wings)
+  const width=mix(.85,wingStroke(span),wings)
   // Hand off the live sheet only after the folded face is fully opaque.
   // A cross-fade here would show the desktop through both paper layers.
   const live = t < .225
@@ -191,7 +199,7 @@ function drawFold(t) {
     ctx.shadowBlur=mix(10,3,travel)
     ctx.shadowColor='rgba(68,39,2,.33)'
     ctx.shadowOffsetY=mix(6,1,travel)
-    polygon([n,l,m,k,r,last],'#ffca4b',t>.82?'#fff8dc':outline,width+2*ease(.82,.98,t))
+    polygon([n,l,m,k,r,last],'#ffca4b',t>.82?'#fff8dc':outline,width+rim*ease(.82,.98,t))
     ctx.restore()
     for (const i of [1,2,0,3]) {
       polygon([n,points[i+1],points[i+2]],wing[i],outline,width)
